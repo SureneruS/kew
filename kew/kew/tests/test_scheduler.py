@@ -120,3 +120,143 @@ async def test_basic_interval_submits_tasks():
 
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_multi_schedule_independent():
+    """Multiple schedules run independently on different intervals."""
+    manager = TaskQueueManager(
+        redis_url="redis://localhost:6379", cleanup_on_start=True
+    )
+    await manager.initialize()
+
+    try:
+        await manager.create_queue(
+            QueueConfig(name="multi_q", max_workers=4)
+        )
+
+        scheduler = TaskScheduler(manager)
+
+        scheduler.register_schedule(
+            ScheduleConfig(
+                name="fast-schedule",
+                queue_name="multi_q",
+                task_func=simple_scheduled_task,
+                interval_seconds=1,
+                kwargs={"value": 1},
+            )
+        )
+
+        scheduler.register_schedule(
+            ScheduleConfig(
+                name="slow-schedule",
+                queue_name="multi_q",
+                task_func=simple_scheduled_task,
+                interval_seconds=2,
+                kwargs={"value": 2},
+            )
+        )
+
+        await asyncio.sleep(3.5)
+
+        fast_count = 0
+        slow_count = 0
+        async for key in manager._redis.scan_iter("task:fast-schedule:*"):
+            fast_count += 1
+        async for key in manager._redis.scan_iter("task:slow-schedule:*"):
+            slow_count += 1
+
+        assert fast_count >= 3, f"Expected >=3 fast tasks, got {fast_count}"
+        assert slow_count >= 1, f"Expected >=1 slow tasks, got {slow_count}"
+        assert fast_count > slow_count
+
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_error_in_task_does_not_stop_schedule():
+    """Schedule continues submitting after a task execution error."""
+    call_count = 0
+
+    async def flaky_task() -> str:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise RuntimeError("First call fails")
+        return "ok"
+
+    manager = TaskQueueManager(
+        redis_url="redis://localhost:6379", cleanup_on_start=True
+    )
+    await manager.initialize()
+
+    try:
+        await manager.create_queue(
+            QueueConfig(name="error_q", max_workers=2)
+        )
+
+        scheduler = TaskScheduler(manager)
+        scheduler.register_schedule(
+            ScheduleConfig(
+                name="flaky-schedule",
+                queue_name="error_q",
+                task_func=flaky_task,
+                interval_seconds=1,
+            )
+        )
+
+        await asyncio.sleep(2.5)
+
+        task_count = 0
+        async for key in manager._redis.scan_iter("task:flaky-schedule:*"):
+            task_count += 1
+
+        assert task_count >= 2, (
+            f"Expected >=2 tasks (schedule continues after error), got {task_count}"
+        )
+
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dedup_two_schedulers():
+    """Two schedulers with same schedule — only one task per tick."""
+    manager = TaskQueueManager(
+        redis_url="redis://localhost:6379", cleanup_on_start=True
+    )
+    await manager.initialize()
+
+    try:
+        await manager.create_queue(
+            QueueConfig(name="dedup_q", max_workers=2)
+        )
+
+        scheduler_a = TaskScheduler(manager)
+        scheduler_b = TaskScheduler(manager)
+
+        config = ScheduleConfig(
+            name="dedup-schedule",
+            queue_name="dedup_q",
+            task_func=simple_scheduled_task,
+            interval_seconds=1,
+            kwargs={"value": 10},
+        )
+
+        scheduler_a.register_schedule(config)
+        scheduler_b.register_schedule(config)
+
+        await asyncio.sleep(2.5)
+
+        task_count = 0
+        async for key in manager._redis.scan_iter("task:dedup-schedule:*"):
+            task_count += 1
+
+        assert task_count >= 2, f"Expected >=2 tasks, got {task_count}"
+        assert task_count <= 3, (
+            f"Expected <=3 tasks (dedup prevents doubles), got {task_count}"
+        )
+
+    finally:
+        await manager.shutdown()
