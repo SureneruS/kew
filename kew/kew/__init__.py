@@ -6,16 +6,19 @@ from .exceptions import (
     TaskQueueError,
 )
 from .manager import RedisCircuitBreaker, TaskQueueManager
-from .models import QueueConfig, QueuePriority, TaskInfo, TaskStatus
+from .models import QueueConfig, QueuePriority, ScheduleConfig, TaskInfo, TaskStatus
+from .scheduler import TaskScheduler
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 __all__ = [
     "TaskQueueManager",
+    "TaskScheduler",
     "RedisCircuitBreaker",
     "TaskStatus",
     "TaskInfo",
     "QueueConfig",
     "QueuePriority",
+    "ScheduleConfig",
     "TaskQueueError",
     "TaskAlreadyExistsError",
     "TaskNotFoundError",
