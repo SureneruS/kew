@@ -346,3 +346,74 @@ async def test_lock_ttl_expiry_resumes_schedule():
 
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_stops_coroutines():
+    """manager.shutdown() stops all schedule coroutines."""
+    manager = TaskQueueManager(
+        redis_url="redis://localhost:6379", cleanup_on_start=True
+    )
+    await manager.initialize()
+
+    await manager.create_queue(
+        QueueConfig(name="shutdown_q", max_workers=2)
+    )
+
+    scheduler = TaskScheduler(manager)
+    scheduler.register_schedule(
+        ScheduleConfig(
+            name="shutdown-test",
+            queue_name="shutdown_q",
+            task_func=simple_scheduled_task,
+            interval_seconds=1,
+            kwargs={"value": 1},
+        )
+    )
+
+    await asyncio.sleep(1.5)
+    await manager.shutdown()
+    await asyncio.sleep(0.1)
+
+    sched_task = scheduler._schedules["shutdown-test"]["task"]
+    assert sched_task.done(), (
+        "Schedule coroutine should be done after shutdown"
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_catchup_after_late_start():
+    """Starting late does not trigger catch-up of missed runs."""
+    manager = TaskQueueManager(
+        redis_url="redis://localhost:6379", cleanup_on_start=True
+    )
+    await manager.initialize()
+
+    try:
+        await manager.create_queue(
+            QueueConfig(name="catchup_q", max_workers=2)
+        )
+
+        scheduler = TaskScheduler(manager)
+        scheduler.register_schedule(
+            ScheduleConfig(
+                name="catchup-test",
+                queue_name="catchup_q",
+                task_func=simple_scheduled_task,
+                interval_seconds=1,
+                kwargs={"value": 1},
+            )
+        )
+
+        await asyncio.sleep(2.5)
+
+        task_count = 0
+        async for key in manager._redis.scan_iter("task:catchup-test:*"):
+            task_count += 1
+
+        assert task_count <= 3, (
+            f"Expected <=3 tasks (no catch-up), got {task_count}"
+        )
+
+    finally:
+        await manager.shutdown()
