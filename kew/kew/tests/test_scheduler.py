@@ -260,3 +260,89 @@ async def test_dedup_two_schedulers():
 
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_overlap_prevention_skips_while_lock_held():
+    """With wait_for_completion=True, skips if lock is held."""
+    manager = TaskQueueManager(
+        redis_url="redis://localhost:6379", cleanup_on_start=True
+    )
+    await manager.initialize()
+
+    try:
+        await manager.create_queue(
+            QueueConfig(name="overlap_q", max_workers=2)
+        )
+
+        async def slow_task() -> str:
+            await asyncio.sleep(5)
+            return "done"
+
+        scheduler = TaskScheduler(manager)
+        scheduler.register_schedule(
+            ScheduleConfig(
+                name="overlap-schedule",
+                queue_name="overlap_q",
+                task_func=slow_task,
+                interval_seconds=1,
+                wait_for_completion=True,
+                timeout_seconds=10,
+            )
+        )
+
+        await asyncio.sleep(3.5)
+
+        task_count = 0
+        async for key in manager._redis.scan_iter("task:overlap-schedule:*"):
+            task_count += 1
+
+        assert task_count == 1, (
+            f"Expected 1 task (overlap prevention), got {task_count}"
+        )
+
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_lock_ttl_expiry_resumes_schedule():
+    """After lock TTL expires, schedule can submit again."""
+    manager = TaskQueueManager(
+        redis_url="redis://localhost:6379", cleanup_on_start=True
+    )
+    await manager.initialize()
+
+    try:
+        await manager.create_queue(
+            QueueConfig(name="ttl_q", max_workers=2)
+        )
+
+        lock_key = "kew:schedule_lock:ttl-schedule"
+        await manager._redis.set(lock_key, "fake-task-id", nx=True, ex=1)
+
+        scheduler = TaskScheduler(manager)
+        scheduler.register_schedule(
+            ScheduleConfig(
+                name="ttl-schedule",
+                queue_name="ttl_q",
+                task_func=simple_scheduled_task,
+                interval_seconds=1,
+                wait_for_completion=True,
+                timeout_seconds=5,
+                kwargs={"value": 42},
+            )
+        )
+
+        await asyncio.sleep(3.5)
+
+        task_count = 0
+        async for key in manager._redis.scan_iter("task:ttl-schedule:*"):
+            task_count += 1
+
+        assert task_count >= 1, (
+            f"Expected >=1 tasks after lock expired, got {task_count}"
+        )
+
+    finally:
+        await manager.shutdown()
