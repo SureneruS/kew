@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Dict, Generic, Optional, TypeVar, Union
+from typing import Any, Callable, Dict, Generic, Optional, TypeVar, Union
 
 T = TypeVar("T")
 
@@ -34,6 +34,30 @@ class QueueConfig:
     circuit_breaker_reset_timeout: int = 60
     max_retries: int = 0
     retry_delay: float = 1.0
+
+
+@dataclass
+class ScheduleConfig:
+    """Configuration for a periodic schedule."""
+
+    name: str
+    queue_name: str
+    task_func: Callable
+    interval_seconds: int
+    priority: QueuePriority = QueuePriority.MEDIUM
+    task_type: str = "scheduled"
+    wait_for_completion: bool = False
+    timeout_seconds: Optional[int] = None
+    args: tuple = ()
+    kwargs: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.wait_for_completion and self.timeout_seconds is None:
+            raise ValueError(
+                "timeout_seconds is required when wait_for_completion=True"
+            )
+        if self.interval_seconds <= 0:
+            raise ValueError("interval_seconds must be positive")
 
 
 class TaskInfo(Generic[T]):
