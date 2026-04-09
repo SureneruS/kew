@@ -175,6 +175,39 @@ await manager.submit_task(
 )
 ```
 
+### Periodic Scheduling (v0.3.0)
+```python
+from kew import TaskQueueManager, TaskScheduler, QueueConfig, QueuePriority, ScheduleConfig
+
+manager = TaskQueueManager(redis_url="redis://localhost:6379")
+await manager.initialize()
+await manager.create_queue(QueueConfig(name="scheduled", max_workers=4))
+
+scheduler = TaskScheduler(manager)
+
+# Run every 2 minutes
+scheduler.register_schedule(ScheduleConfig(
+    name="interview-sweep",
+    queue_name="scheduled",
+    task_func=dispatch_interview_sweep,
+    interval_seconds=120,
+    priority=QueuePriority.MEDIUM,
+))
+
+# Long-running task with overlap prevention
+scheduler.register_schedule(ScheduleConfig(
+    name="cleanup-job",
+    queue_name="scheduled",
+    task_func=cleanup_ghost_records,
+    interval_seconds=600,
+    wait_for_completion=True,   # Skip if previous run still active
+    timeout_seconds=300,        # Lock TTL for crash recovery
+))
+
+# Scheduler stops automatically with manager
+await manager.shutdown()
+```
+
 ### Lifecycle Hooks (v0.2.0)
 ```python
 async def on_start(task_info):
@@ -339,7 +372,8 @@ See the full changelog in [CHANGELOG.md](CHANGELOG.md).
 
 | Version | Highlights |
 |---------|-----------|
-| 0.2.1 (current) | Batch submit API (12x arq), lock-free submit, concurrent-safe |
+| 0.3.0 (current) | Periodic scheduler, multi-process dedup, overlap prevention |
+| 0.2.1 | Batch submit API (12x arq), lock-free submit, concurrent-safe |
 | 0.2.0 | Atomic Lua submit, retries, deferred execution, lifecycle hooks, Redis circuit breaker |
 | 0.1.8 | Redis pipelining & batching, 3.4x faster task submission |
 | 0.1.7 | Multi-process worker support, Redis task storage ([@Ahmad-cercli](https://github.com/Ahmad-cercli)) |
@@ -349,6 +383,7 @@ See the full changelog in [CHANGELOG.md](CHANGELOG.md).
 ## Roadmap
 
 ### Completed
+- [x] Periodic task scheduler with multi-process dedup (v0.3.0)
 - [x] Batch submit API for high-throughput ingestion (v0.2.1)
 - [x] Lock-free atomic submit via Lua scripts (v0.2.1)
 - [x] Retry with configurable exponential backoff (v0.2.0)
