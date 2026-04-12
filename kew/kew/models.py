@@ -46,16 +46,10 @@ class ScheduleConfig:
     interval_seconds: int
     priority: QueuePriority = QueuePriority.MEDIUM
     task_type: str = "scheduled"
-    wait_for_completion: bool = False
-    timeout_seconds: Optional[int] = None
     args: tuple = ()
     kwargs: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.wait_for_completion and self.timeout_seconds is None:
-            raise ValueError(
-                "timeout_seconds is required when wait_for_completion=True"
-            )
         if self.interval_seconds <= 0:
             raise ValueError("interval_seconds must be positive")
 

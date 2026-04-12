@@ -4,15 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
-## [0.3.0] - 2026-04-09
+## [0.2.2] - 2026-04-12
 
 ### Added
 - **Periodic task scheduler**: `TaskScheduler` class submits tasks to existing queues on configurable intervals. One asyncio coroutine per schedule, hooks into manager shutdown.
-- **`ScheduleConfig` model**: Declarative schedule configuration — `interval_seconds`, optional `wait_for_completion`/`timeout_seconds` for overlap prevention.
+- **`ScheduleConfig` model**: Declarative schedule configuration with `interval_seconds`, `priority`, `task_type`, and function arguments.
 - **Multi-process dedup**: Deterministic task IDs (`{schedule_name}:{timestamp_ms}`) leverage kew's atomic task submission to prevent duplicates across processes.
-- **Overlap prevention**: Optional Redis lock per schedule prevents overlapping runs. Lock auto-expires via configurable TTL for crash recovery.
 - **Absolute timestamp scheduling**: Interval boundaries aligned to epoch, preventing drift over long uptimes.
-- 10 new tests covering intervals, multi-schedule, dedup, overlap prevention, lock TTL, shutdown, error isolation, and missed execution.
+- 8 new tests covering intervals, multi-schedule, dedup, shutdown, error isolation, and missed execution.
 
 ## [0.2.1] - 2026-02-16
 
@@ -128,7 +127,7 @@ The format is based on Keep a Changelog, and this project adheres to Semantic Ve
 - Priority-based scheduling using Redis sorted sets.
 - Per-queue circuit breaker (defaults: 3 failures, 60s reset).
 
-[0.3.0]: https://github.com/justrach/kew/compare/v0.2.1...v0.3.0
+[0.2.2]: https://github.com/cercli/kew/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/justrach/kew/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/justrach/kew/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/justrach/kew/compare/v0.1.7...v0.1.8
