@@ -3,7 +3,7 @@ import logging
 import time
 from typing import Any, Dict
 
-import redis.asyncio as redis
+import redis.asyncio as aioredis
 
 from .exceptions import TaskAlreadyExistsError
 from .manager import TaskQueueManager
@@ -16,12 +16,17 @@ class TaskScheduler:
     """Periodic task scheduler that submits tasks to kew queues on intervals."""
 
     def __init__(self, manager: TaskQueueManager) -> None:
+        if manager._redis is None:
+            raise RuntimeError(
+                "TaskQueueManager must be initialized before creating "
+                "TaskScheduler. Call 'await manager.initialize()' first."
+            )
         self._manager = manager
         self._redis = manager._redis
         self._shutdown_event = manager._shutdown_event
         self._schedules: Dict[str, Dict[str, Any]] = {}
 
-    def register_schedule(self, config: ScheduleConfig) -> None:
+    async def register_schedule(self, config: ScheduleConfig) -> None:
         if config.name in self._schedules:
             raise ValueError(
                 f"Schedule '{config.name}' already registered"
@@ -45,22 +50,6 @@ class TaskScheduler:
         next_boundary = (int(now / interval_s) + 1) * interval_s
         return next_boundary
 
-    def _wrap_with_lock_release(
-        self, func: Any, lock_key: str
-    ) -> Any:
-        """Wrap task_func to release Redis lock after completion."""
-        redis_url = self._manager._redis_url
-
-        async def _wrapped(*args: Any, **kwargs: Any) -> Any:
-            r = redis.from_url(redis_url)
-            try:
-                return await func(*args, **kwargs)
-            finally:
-                await r.delete(lock_key)
-                await r.aclose()
-
-        return _wrapped
-
     async def _run_schedule(self, config: ScheduleConfig) -> None:
         """Per-schedule coroutine that submits tasks at each interval."""
         while not self._shutdown_event.is_set():
@@ -68,57 +57,38 @@ class TaskScheduler:
                 next_run = self._calculate_next_run(config)
                 sleep_duration = max(0, next_run - time.time())
 
-                # Sleep until next boundary, but wake if shutdown
                 try:
                     await asyncio.wait_for(
                         self._shutdown_event.wait(),
                         timeout=sleep_duration,
                     )
-                    break  # shutdown signaled
+                    break
                 except asyncio.TimeoutError:
-                    pass  # normal: sleep completed
+                    pass
 
                 if self._shutdown_event.is_set():
                     break
 
                 task_id = f"{config.name}:{int(next_run * 1000)}"
 
-                # Overlap prevention: acquire lock if configured
-                if config.wait_for_completion:
-                    lock_key = f"kew:schedule_lock:{config.name}"
-                    acquired = await self._redis.set(
-                        lock_key,
-                        task_id,
-                        nx=True,
-                        ex=config.timeout_seconds,
-                    )
-                    if not acquired:
-                        logger.warning(
-                            f"Schedule '{config.name}' skipped "
-                            "— previous run still active"
-                        )
-                        continue
-
-                # Dedup: check if already submitted by another process
+                # Fast-path dedup: skip serialization if task already exists.
+                # The real atomicity guarantee is in submit_task's Lua script
+                # (TaskAlreadyExistsError below).
                 task_key = f"{self._manager.TASK_KEY_PREFIX}{task_id}"
                 if await self._redis.exists(task_key):
-                    continue
-
-                # Wrap task_func to release lock on completion
-                submit_func = config.task_func
-                if config.wait_for_completion:
-                    submit_func = self._wrap_with_lock_release(
-                        config.task_func,
-                        f"kew:schedule_lock:{config.name}",
+                    logger.debug(
+                        f"Schedule '{config.name}' task {task_id} "
+                        "already exists (skipping)"
                     )
+                    continue
 
                 try:
                     await self._manager.submit_task(
-                        task_id=task_id,
-                        queue_name=config.queue_name,
-                        task_type=config.task_type,
-                        task_func=submit_func,
-                        priority=config.priority,
+                        task_id,
+                        config.queue_name,
+                        config.task_type,
+                        config.task_func,
+                        config.priority,
                         *config.args,
                         **config.kwargs,
                     )
@@ -126,8 +96,23 @@ class TaskScheduler:
                         f"Schedule '{config.name}' submitted task {task_id}"
                     )
                 except TaskAlreadyExistsError:
-                    pass
+                    logger.debug(
+                        f"Schedule '{config.name}' task {task_id} "
+                        "already submitted by another process (dedup)"
+                    )
 
-            except Exception as e:
-                logger.error(f"Schedule '{config.name}' error: {e}")
+            except (
+                aioredis.ConnectionError,
+                aioredis.TimeoutError,
+            ) as e:
+                logger.warning(
+                    f"Schedule '{config.name}' transient Redis error: {e}"
+                )
                 await asyncio.sleep(1)
+            except Exception as e:
+                logger.error(
+                    f"Schedule '{config.name}' error "
+                    f"({type(e).__name__}): {e}",
+                    exc_info=True,
+                )
+                break
